@@ -1,0 +1,86 @@
+@import "tailwindcss";
+@import "tw-animate-css";
+@import "@fontsource-variable/geist";
+@import "@fontsource-variable/anek-latin/standard.css";
+@import "@fontsource-variable/anek-tamil";
+@import "@fontsource-variable/noto-sans-sinhala";
+
+/* The interface stays quiet charcoal and violet. Strong colour belongs to the work on screen. */
+:root {
+  color-scheme: dark;
+  --background: #121117;
+  --foreground: #f4f2f8;
+  --card: #1b1a21;
+  --card-foreground: #f4f2f8;
+  --popover: #24222c;
+  --popover-foreground: #f4f2f8;
+  --primary: #7433ff;
+  --primary-foreground: #ffffff;
+  --secondary: #2b2935;
+  --secondary-foreground: #f4f2f8;
+  --muted: #211f28;
+  --muted-foreground: #aaa6b8;
+  --accent: #2b2935;
+  --accent-foreground: #f4f2f8;
+  --violet-text: #bda3ff;
+  --blue-text: #86b3ff;
+  --success: #6fd6a0;
+  --warning: #f5c04e;
+  --destructive: #ff7a70;
+  --border: #33303d;
+  --input: #45414f;
+  --ring: #a585ff;
+  --radius: 0.625rem;
+}
+
+@theme inline {
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-violet-text: var(--violet-text);
+  --color-blue-text: var(--blue-text);
+  --color-success: var(--success);
+  --color-warning: var(--warning);
+  --color-destructive: var(--destructive);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+  --radius-sm: calc(var(--radius) - 4px);
+  --radius-md: calc(var(--radius) - 2px);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) + 6px);
+  --font-sans: "Geist Variable", "Anek Tamil Variable", "Noto Sans Sinhala Variable", system-ui, sans-serif;
+  --font-display: "Anek Latin Variable", "Anek Tamil Variable", "Noto Sans Sinhala Variable", system-ui, sans-serif;
+}
+
+@layer base {
+  * { @apply border-border; }
+  html { scroll-behavior: smooth; }
+  body { @apply bg-background font-sans text-foreground antialiased; }
+  h1, h2, h3 { @apply font-display text-balance; }
+  :focus-visible { @apply outline-2 outline-offset-2 outline-ring; }
+  button:not(:disabled), [role="button"], summary { cursor: pointer; }
+  @media (prefers-reduced-motion: reduce) {
+    html { scroll-behavior: auto; }
+    *, ::before, ::after { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; }
+  }
+}
+
+@utility display-wide {
+  font-family: var(--font-display);
+  font-stretch: 118%;
+  font-weight: 650;
+  letter-spacing: -0.02em;
+  line-height: 1.02;
+}

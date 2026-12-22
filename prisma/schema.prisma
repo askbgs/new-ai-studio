@@ -1,0 +1,647 @@
+generator client {
+  provider = "prisma-client"
+  output   = "../src/generated/prisma"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+// ───────────────────────── Enums ─────────────────────────
+
+enum UserRole {
+  USER
+  ADMIN
+  SUPER_ADMIN
+}
+
+enum UserStatus {
+  ACTIVE
+  SUSPENDED
+  DELETED
+}
+
+enum TenantRole {
+  OWNER
+  ADMIN
+  MEMBER
+}
+
+enum BillingInterval {
+  MONTH
+  YEAR
+}
+
+enum PaymentGateway {
+  NONE
+  STRIPE
+  PAYHERE
+}
+
+enum SubscriptionStatus {
+  TRIALING
+  ACTIVE
+  PAST_DUE
+  CANCELLED
+  EXPIRED
+}
+
+enum PaymentStatus {
+  PENDING
+  SUCCEEDED
+  FAILED
+  REFUNDED
+}
+
+enum CreditTransactionType {
+  PURCHASE
+  SUBSCRIPTION_ALLOCATION
+  RESERVATION
+  SETTLEMENT
+  REFUND
+  ADMIN_ADJUSTMENT
+  EXPIRATION
+}
+
+enum ReservationStatus {
+  HELD
+  SETTLED
+  RELEASED
+}
+
+enum GenerationType {
+  IMAGE
+  IMAGE_EDIT
+  VIDEO
+  POSTER
+  SOCIAL
+  PRODUCT_PHOTO
+  TEXT
+}
+
+enum JobStatus {
+  QUEUED
+  SUBMITTED
+  PROCESSING
+  COMPLETED
+  FAILED
+  CANCELLED
+}
+
+enum AssetType {
+  IMAGE
+  VIDEO
+  POSTER
+  SOCIAL
+  PRODUCT_PHOTO
+}
+
+enum CreditUnit {
+  PER_REQUEST
+  PER_IMAGE
+  PER_SECOND
+}
+
+enum PromptKind {
+  HISTORY
+  SAVED
+  SYSTEM
+}
+
+enum BrandAssetKind {
+  LOGO
+  FONT
+  IMAGE
+}
+
+enum WebhookStatus {
+  RECEIVED
+  PROCESSED
+  FAILED
+  IGNORED
+}
+
+// ───────────────────────── Identity ─────────────────────────
+
+model User {
+  id             String     @id @default(uuid()) @db.Uuid
+  name           String?
+  email          String     @unique
+  emailVerified  DateTime?
+  image          String?
+  passwordHash   String?
+  role           UserRole   @default(USER)
+  status         UserStatus @default(ACTIVE)
+  /// Bumped on password change, suspension or "sign out everywhere".
+  /// A session whose version is older than this is rejected.
+  sessionVersion Int        @default(0)
+  lastLoginAt    DateTime?
+  createdAt      DateTime   @default(now())
+  updatedAt      DateTime   @updatedAt
+
+  accounts           Account[]
+  sessions           Session[]
+  memberships        TenantMember[]
+  personalTenant     Tenant?             @relation("PersonalTenant")
+  creditTransactions CreditTransaction[]
+  reservations       CreditReservation[]
+  jobs               GenerationJob[]
+  assets             GeneratedAsset[]
+  favorites          AssetFavorite[]
+  prompts            PromptTemplate[]
+  usageLogs          UsageLog[]
+  notifications      Notification[]
+  shares             PublicShare[]
+  auditActions       AdminAuditLog[]     @relation("AuditActor")
+
+  @@index([status, createdAt])
+  @@index([role])
+}
+
+model Account {
+  id                String   @id @default(uuid()) @db.Uuid
+  userId            String   @db.Uuid
+  type              String
+  provider          String
+  providerAccountId String
+  refresh_token     String?
+  access_token      String?
+  expires_at        Int?
+  token_type        String?
+  scope             String?
+  id_token          String?
+  session_state     String?
+  createdAt         DateTime @default(now())
+  updatedAt         DateTime @updatedAt
+  user              User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([provider, providerAccountId])
+  @@index([userId])
+}
+
+/// Required by the Auth.js adapter contract. Sessions are signed JWT cookies
+/// today, so this stays empty unless the strategy is switched to "database".
+model Session {
+  id           String   @id @default(uuid()) @db.Uuid
+  sessionToken String   @unique
+  userId       String   @db.Uuid
+  expires      DateTime
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+  user         User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+}
+
+/// Email verification and password reset. `token` holds a SHA-256 hash.
+model VerificationToken {
+  identifier String
+  token      String   @unique
+  expires    DateTime
+  createdAt  DateTime @default(now())
+
+  @@unique([identifier, token])
+  @@index([expires])
+}
+
+// ───────────────────────── Tenancy ─────────────────────────
+
+model Tenant {
+  id             String   @id @default(uuid()) @db.Uuid
+  name           String
+  slug           String   @unique
+  /// Set for the workspace created automatically for each user.
+  personalUserId String?  @unique @db.Uuid
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  personalUser User?               @relation("PersonalTenant", fields: [personalUserId], references: [id], onDelete: Restrict)
+  members      TenantMember[]
+  wallet       CreditWallet?
+  transactions CreditTransaction[]
+  reservations CreditReservation[]
+  subscription Subscription?
+  payments     Payment[]
+  jobs         GenerationJob[]
+  assets       GeneratedAsset[]
+  prompts      PromptTemplate[]
+  brandKits    BrandKit[]
+  usageLogs    UsageLog[]
+  shares       PublicShare[]
+}
+
+model TenantMember {
+  id        String     @id @default(uuid()) @db.Uuid
+  tenantId  String     @db.Uuid
+  userId    String     @db.Uuid
+  role      TenantRole @default(MEMBER)
+  createdAt DateTime   @default(now())
+  updatedAt DateTime   @updatedAt
+  tenant    Tenant     @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  user      User       @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([tenantId, userId])
+  @@index([userId])
+}
+
+// ───────────────────────── Plans and billing ─────────────────────────
+
+model Plan {
+  id             String         @id @default(uuid()) @db.Uuid
+  slug           String         @unique
+  name           String
+  description    String
+  monthlyCredits Int
+  features       String[]
+  isContactSales Boolean        @default(false)
+  isActive       Boolean        @default(true)
+  sortOrder      Int            @default(0)
+  createdAt      DateTime       @default(now())
+  updatedAt      DateTime       @updatedAt
+  prices         PlanPrice[]
+  subscriptions  Subscription[]
+
+  @@index([isActive, sortOrder])
+}
+
+/// One row per gateway, currency and interval, so Stripe (USD) and PayHere (LKR)
+/// can price the same plan independently. Amounts are integer minor units (cents).
+model PlanPrice {
+  id              String          @id @default(uuid()) @db.Uuid
+  planId          String          @db.Uuid
+  gateway         PaymentGateway
+  interval        BillingInterval
+  currency        String          @db.Char(3)
+  amountMinor     Int
+  /// Stripe price ID. Null for gateways that take the amount at checkout.
+  externalPriceId String?
+  isActive        Boolean         @default(true)
+  createdAt       DateTime        @default(now())
+  updatedAt       DateTime        @updatedAt
+  plan            Plan            @relation(fields: [planId], references: [id], onDelete: Cascade)
+
+  @@unique([planId, gateway, interval, currency])
+  @@unique([gateway, externalPriceId])
+}
+
+model Subscription {
+  id                     String             @id @default(uuid()) @db.Uuid
+  tenantId               String             @unique @db.Uuid
+  planId                 String             @db.Uuid
+  gateway                PaymentGateway     @default(NONE)
+  status                 SubscriptionStatus @default(ACTIVE)
+  interval               BillingInterval    @default(MONTH)
+  externalCustomerId     String?
+  externalSubscriptionId String?
+  currentPeriodStart     DateTime
+  currentPeriodEnd       DateTime
+  cancelAtPeriodEnd      Boolean            @default(false)
+  createdAt              DateTime           @default(now())
+  updatedAt              DateTime           @updatedAt
+  tenant                 Tenant             @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  plan                   Plan               @relation(fields: [planId], references: [id], onDelete: Restrict)
+
+  @@unique([gateway, externalSubscriptionId])
+  @@index([status, currentPeriodEnd])
+  @@index([planId])
+}
+
+model Payment {
+  id          String         @id @default(uuid()) @db.Uuid
+  tenantId    String         @db.Uuid
+  gateway     PaymentGateway
+  externalId  String
+  status      PaymentStatus  @default(PENDING)
+  amountMinor Int
+  currency    String         @db.Char(3)
+  description String?
+  metadata    Json?
+  createdAt   DateTime       @default(now())
+  updatedAt   DateTime       @updatedAt
+  tenant      Tenant         @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+
+  @@unique([gateway, externalId])
+  @@index([tenantId, createdAt])
+  @@index([status, createdAt])
+}
+
+/// `source` + `externalId` is unique, so a replayed webhook is detected on insert.
+model WebhookEvent {
+  id          String        @id @default(uuid()) @db.Uuid
+  source      String
+  externalId  String
+  type        String
+  payload     Json
+  status      WebhookStatus @default(RECEIVED)
+  error       String?
+  processedAt DateTime?
+  createdAt   DateTime      @default(now())
+  updatedAt   DateTime      @updatedAt
+
+  @@unique([source, externalId])
+  @@index([status, createdAt])
+}
+
+// ───────────────────────── Credits ─────────────────────────
+
+/// `balance` is what can be spent now. `reserved` is held by running jobs.
+/// CHECK constraints in the migration keep both at zero or above.
+model CreditWallet {
+  id        String   @id @default(uuid()) @db.Uuid
+  tenantId  String   @unique @db.Uuid
+  balance   Int      @default(0)
+  reserved  Int      @default(0)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  tenant    Tenant   @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+}
+
+/// Append-only ledger. A database trigger rejects UPDATE and DELETE.
+/// The sum of `amount` for a tenant always equals its wallet balance.
+model CreditTransaction {
+  id             String                @id @default(uuid()) @db.Uuid
+  tenantId       String                @db.Uuid
+  userId         String?               @db.Uuid
+  type           CreditTransactionType
+  amount         Int
+  balanceAfter   Int
+  referenceId    String?
+  idempotencyKey String                @unique
+  description    String
+  createdAt      DateTime              @default(now())
+  tenant         Tenant                @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  user           User?                 @relation(fields: [userId], references: [id], onDelete: Restrict)
+
+  @@index([tenantId, createdAt])
+  @@index([referenceId])
+  @@index([type, createdAt])
+}
+
+/// One hold per generation job. Moving out of HELD happens exactly once.
+model CreditReservation {
+  id          String            @id @default(uuid()) @db.Uuid
+  tenantId    String            @db.Uuid
+  userId      String            @db.Uuid
+  referenceId String            @unique
+  amount      Int
+  settled     Int?
+  status      ReservationStatus @default(HELD)
+  createdAt   DateTime          @default(now())
+  updatedAt   DateTime          @updatedAt
+  tenant      Tenant            @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  user        User              @relation(fields: [userId], references: [id], onDelete: Restrict)
+
+  @@index([tenantId, status])
+  @@index([status, createdAt])
+}
+
+// ───────────────────────── AI registry ─────────────────────────
+
+model AIProvider {
+  id               String    @id @default(uuid()) @db.Uuid
+  slug             String    @unique
+  name             String
+  /// Name of the server-only environment variable. The key itself is never stored.
+  credentialEnvVar String
+  isEnabled        Boolean   @default(false)
+  supportsWebhooks Boolean   @default(false)
+  timeoutMs        Int       @default(60000)
+  maxRetries       Int       @default(2)
+  createdAt        DateTime  @default(now())
+  updatedAt        DateTime  @updatedAt
+  models           AIModel[]
+}
+
+model AIModel {
+  id           String          @id @default(uuid()) @db.Uuid
+  providerId   String          @db.Uuid
+  externalId   String
+  displayName  String
+  type         GenerationType
+  capabilities String[]
+  aspectRatios String[]
+  resolutions  String[]
+  durations    Int[]
+  creditCost   Int
+  creditUnit   CreditUnit      @default(PER_REQUEST)
+  settings     Json?
+  isActive     Boolean         @default(false)
+  sortOrder    Int             @default(0)
+  createdAt    DateTime        @default(now())
+  updatedAt    DateTime        @updatedAt
+  provider     AIProvider      @relation(fields: [providerId], references: [id], onDelete: Restrict)
+  jobs         GenerationJob[]
+
+  @@unique([providerId, externalId, type])
+  @@index([type, isActive, sortOrder])
+}
+
+// ───────────────────────── Generation ─────────────────────────
+
+model GenerationJob {
+  id              String         @id @default(uuid()) @db.Uuid
+  userId          String         @db.Uuid
+  tenantId        String         @db.Uuid
+  type            GenerationType
+  provider        String
+  modelId         String         @db.Uuid
+  prompt          String
+  negativePrompt  String?
+  settings        Json           @default("{}")
+  status          JobStatus      @default(QUEUED)
+  providerJobId   String?
+  /// Supplied by the client so that a double click cannot create two jobs.
+  idempotencyKey  String
+  attempts        Int            @default(0)
+  reservedCredits Int            @default(0)
+  actualCredits   Int?
+  errorCode       String?
+  errorMessage    String?
+  startedAt       DateTime?
+  completedAt     DateTime?
+  createdAt       DateTime       @default(now())
+  updatedAt       DateTime       @updatedAt
+
+  user   User             @relation(fields: [userId], references: [id], onDelete: Restrict)
+  tenant Tenant           @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  model  AIModel          @relation(fields: [modelId], references: [id], onDelete: Restrict)
+  assets GeneratedAsset[]
+
+  @@unique([tenantId, idempotencyKey])
+  @@unique([provider, providerJobId])
+  @@index([tenantId, createdAt])
+  @@index([status, updatedAt])
+  @@index([userId, createdAt])
+}
+
+model GeneratedAsset {
+  id              String    @id @default(uuid()) @db.Uuid
+  userId          String    @db.Uuid
+  tenantId        String    @db.Uuid
+  generationJobId String?   @db.Uuid
+  assetType       AssetType
+  name            String
+  storageKey      String    @unique
+  fileUrl         String
+  thumbnailUrl    String?
+  mimeType        String
+  fileSize        Int
+  width           Int?
+  height          Int?
+  duration        Float?
+  metadata        Json?
+  deletedAt       DateTime?
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+
+  user      User            @relation(fields: [userId], references: [id], onDelete: Restrict)
+  tenant    Tenant          @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  job       GenerationJob?  @relation(fields: [generationJobId], references: [id], onDelete: SetNull)
+  favorites AssetFavorite[]
+  shares    PublicShare[]
+
+  @@index([tenantId, deletedAt, createdAt])
+  @@index([tenantId, assetType, createdAt])
+  @@index([generationJobId])
+  @@index([userId])
+}
+
+/// Favourites are per user, so teammates in one workspace keep separate lists.
+/// The API returns `isFavorite` computed from this table.
+model AssetFavorite {
+  id        String         @id @default(uuid()) @db.Uuid
+  userId    String         @db.Uuid
+  assetId   String         @db.Uuid
+  createdAt DateTime       @default(now())
+  user      User           @relation(fields: [userId], references: [id], onDelete: Cascade)
+  asset     GeneratedAsset @relation(fields: [assetId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, assetId])
+  @@index([assetId])
+}
+
+model PublicShare {
+  id        String         @id @default(uuid()) @db.Uuid
+  tenantId  String         @db.Uuid
+  assetId   String         @db.Uuid
+  userId    String         @db.Uuid
+  /// SHA-256 of the random token in the link.
+  tokenHash String         @unique
+  expiresAt DateTime?
+  revokedAt DateTime?
+  viewCount Int            @default(0)
+  createdAt DateTime       @default(now())
+  updatedAt DateTime       @updatedAt
+  tenant    Tenant         @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  asset     GeneratedAsset @relation(fields: [assetId], references: [id], onDelete: Cascade)
+  user      User           @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([assetId])
+  @@index([tenantId])
+}
+
+model PromptTemplate {
+  id        String         @id @default(uuid()) @db.Uuid
+  tenantId  String?        @db.Uuid
+  userId    String?        @db.Uuid
+  kind      PromptKind
+  type      GenerationType
+  title     String
+  input     String?
+  prompt    String
+  createdAt DateTime       @default(now())
+  updatedAt DateTime       @updatedAt
+  tenant    Tenant?        @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  user      User?          @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([tenantId, kind, createdAt])
+  @@index([userId])
+}
+
+model BrandKit {
+  id        String       @id @default(uuid()) @db.Uuid
+  tenantId  String       @db.Uuid
+  name      String
+  colors    String[]
+  fonts     Json?
+  contact   Json?
+  isDefault Boolean      @default(false)
+  createdAt DateTime     @default(now())
+  updatedAt DateTime     @updatedAt
+  tenant    Tenant       @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  assets    BrandAsset[]
+
+  @@index([tenantId])
+}
+
+model BrandAsset {
+  id         String         @id @default(uuid()) @db.Uuid
+  brandKitId String         @db.Uuid
+  kind       BrandAssetKind
+  storageKey String         @unique
+  fileUrl    String
+  mimeType   String
+  fileSize   Int
+  createdAt  DateTime       @default(now())
+  updatedAt  DateTime       @updatedAt
+  brandKit   BrandKit       @relation(fields: [brandKitId], references: [id], onDelete: Cascade)
+
+  @@index([brandKitId])
+}
+
+// ───────────────────────── Operations ─────────────────────────
+
+model UsageLog {
+  id        String   @id @default(uuid()) @db.Uuid
+  tenantId  String   @db.Uuid
+  userId    String?  @db.Uuid
+  event     String
+  metadata  Json?
+  createdAt DateTime @default(now())
+  tenant    Tenant   @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  user      User?    @relation(fields: [userId], references: [id], onDelete: SetNull)
+
+  @@index([tenantId, createdAt])
+  @@index([event, createdAt])
+  @@index([userId])
+}
+
+model Notification {
+  id        String    @id @default(uuid()) @db.Uuid
+  userId    String    @db.Uuid
+  title     String
+  body      String
+  href      String?
+  readAt    DateTime?
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, readAt, createdAt])
+}
+
+/// Append-only, enforced by a database trigger.
+model AdminAuditLog {
+  id         String   @id @default(uuid()) @db.Uuid
+  actorId    String   @db.Uuid
+  action     String
+  targetType String
+  targetId   String
+  reason     String?
+  before     Json?
+  after      Json?
+  createdAt  DateTime @default(now())
+  actor      User     @relation("AuditActor", fields: [actorId], references: [id], onDelete: Restrict)
+
+  @@index([targetType, targetId, createdAt])
+  @@index([actorId, createdAt])
+}
+
+/// Fixed-window counters shared by every serverless instance.
+model RateLimitBucket {
+  key       String   @id
+  count     Int
+  expiresAt DateTime
+
+  @@index([expiresAt])
+}
